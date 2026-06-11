@@ -1,0 +1,71 @@
+# Full local stack for the Epic <-> Hospital-at-Home integration prototype.
+#   integration-service  the Python/FastAPI engine (HL7 -> FHIR + orchestration)
+#   mirth                Mirth Connect (MLLP listener -> HTTP POST to the engine)
+#   hapi-fhir            local FHIR R4 server standing in for Epic's FHIR endpoint
+#   db                   Postgres (message log, dedup, DLQ, audit, care episodes)
+#   prometheus           scrapes /metrics for the runbook's alerts
+#
+# Start:  docker compose up -d
+# Send a test admit:  make send MSG=samples/adt_a01_admit.hl7
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hoh
+      POSTGRES_PASSWORD: hoh
+      POSTGRES_DB: hoh
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hoh"]
+      interval: 5s
+      retries: 10
+
+  hapi-fhir:
+    image: hapiproject/hapi:v7.4.0
+    environment:
+      hapi.fhir.fhir_version: R4
+      hapi.fhir.allow_multiple_delete: "true"
+    ports: ["8080:8080"]
+
+  integration-service:
+    build: ./integration-service
+    environment:
+      DATABASE_URL: postgresql+psycopg2://hoh:hoh@db:5432/hoh
+      FHIR_BASE_URL: http://hapi-fhir:8080/fhir
+      AUDIT_MRN_SALT: ${AUDIT_MRN_SALT:-change-me-in-prod}
+      ENVIRONMENT: local
+    depends_on:
+      db:
+        condition: service_healthy
+      hapi-fhir:
+        condition: service_started
+    ports: ["8000:8000"]
+
+  mirth:
+    image: nextgenhealthcare/connect:4.5.2
+    environment:
+      DATABASE: postgres
+      DATABASE_URL: jdbc:postgresql://db:5432/hoh
+      DATABASE_USERNAME: hoh
+      DATABASE_PASSWORD: hoh
+      VMOPTIONS: -Xmx512m
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8443:8443"   # Mirth Administrator
+      - "6661:6661"   # MLLP listener (ADT inbound)
+    volumes:
+      - ./mirth/channels:/opt/connect/channels:ro
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+
+volumes:
+  pgdata:

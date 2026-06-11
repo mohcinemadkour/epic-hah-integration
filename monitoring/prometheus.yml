@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: integration-service
+    static_configs:
+      - targets: ["integration-service:8000"]
